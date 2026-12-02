@@ -1,5 +1,4 @@
 # Hệ thống "production" của ShopLite: proxy Nginx -> app -> PostgreSQL.
-# Báo cáo từ vận hành: "docker compose up" không lên được, sửa chỗ này thì chỗ khác hỏng.
 name: shoplite-km
 
 services:
@@ -8,27 +7,51 @@ services:
     environment:
       POSTGRES_DB: shoplite
       POSTGRES_USER: shoplite
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # .env chỉ có khoá DB_PASSWORD -> dùng chung cho cả db và app
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
     volumes:
       - km-db:/var/lib/postgresql/data
+    healthcheck:
+      # Kiểm tra qua TCP 127.0.0.1: lúc khởi tạo volume trống, Postgres chạy một server tạm
+      # chỉ nghe unix socket rồi tắt đi -> pg_isready qua TCP mới phản ánh "sẵn sàng thật".
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
 
   app:
     build: ../app
     environment:
-      DB_HOST: postgres
+      DB_HOST: db
+      DB_PORT: "5432"
       DB_NAME: shoplite
       DB_USER: shoplite
       DB_PASSWORD: ${DB_PASSWORD}
       APP_VERSION: prod
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+    healthcheck:
+      # actuator trả 503 khi DOWN (vd mất db) -> wget lỗi -> unhealthy
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    restart: on-failure
 
   proxy:
     image: nginx:1.27-alpine
     ports:
       - "8080:80"
     volumes:
-      - ./nginx/default.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   km-db:
